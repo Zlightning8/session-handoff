@@ -1,0 +1,4 @@
+interface:
+  display_name: "会话接力"
+  short_description: "默认在上下文达到 85% 时准备，90% 时新建对话接力并回查旧会话"
+  default_prompt: "使用 $session-handoff 将当前未完成任务交给新对话，核对原会话与工作区后继续。"

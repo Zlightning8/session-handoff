@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+/.venv/
+/.codex/
+/independent/*/
+*.jsonl
+*.log
+.env
+.env.*
+*.tmp
+*.sqlite*
+/session-handoff/drafts/
+/session-handoff/out/
+/session-handoff/in/
+/session-handoff/links/
