@@ -1,11 +1,12 @@
 from pathlib import Path
 from uuid import uuid4
-import sys, json, subprocess, os, time
+import sys, json, subprocess, os, time, tempfile
 from concurrent.futures import ThreadPoolExecutor
-home=Path.cwd()/str(uuid4())
+tmp=tempfile.TemporaryDirectory()
+home=Path(tmp.name)
 sessions=home/'sessions/2026/12/31'
 sessions.mkdir(parents=True)
-h=home.parent.parent/'session-handoff/scripts/handoff.py'
+h=Path(__file__).resolve().parents[1]/'session-handoff/scripts/handoff.py'
 a,b,c,x=[str(uuid4()) for i in range(4)]
 def run(sid,*args,payload=None):
  env=dict(os.environ,CODEX_HOME=str(home),CODEX_THREAD_ID=sid,CODEX_SESSION_ID=sid)
@@ -14,7 +15,7 @@ def run(sid,*args,payload=None):
 def ev(i,usage,sub=False):
  f=sessions/('rollout-test-'+i+'.jsonl')
  m=dict(id=i,session_id=a if sub else i,cwd=str(home),thread_source='subagent' if sub else 'user',source={'subagent':{}} if sub else 'vscode',originator='Codex Desktop')
- f.write_text(json.dumps(dict(type='session_meta',payload=m))+'\n'+json.dumps(dict(type='event_msg',payload=dict(type='token_count',info=dict(last_token_usage=dict(total_tokens=usage),total_token_usage=dict(total_tokens=70800),model_context_window=1000))))+'\n')
+ f.write_text(json.dumps(dict(type='session_meta',payload=m))+'\n'+json.dumps(dict(type='event_msg',payload=dict(type='task_started',turn_id='abc')))+'\n'+json.dumps(dict(type='event_msg',payload=dict(type='token_count',info=dict(last_token_usage=dict(total_tokens=usage),total_token_usage=dict(total_tokens=70800),model_context_window=1000))))+'\n')
  return f
 def hook(i,**k):
  return run(i,'hook',payload=dict(session_id=i,hook_event_name='PostToolUse',turn_id='abc')|k)
@@ -126,3 +127,53 @@ with patch.object(helper.time,'time',return_value=time.time()+180):
  helper.link(c,packet['ticket'],f)
  assert helper.accept(f,c,packet['ticket'])['parent']==a
 print('PASS three-chat chain')
+assert run(f,'chain')==dict(current_to_root=[f,c,a],complete=True)
+assert 'error' in run(a,'archive',t)
+assert 'error' in run(b,'report','working')
+assert 'error' in run(a,'recover',t)
+for stage in ('working','blocked','working','completed'):
+ assert run(e,'report',stage)['stage']==stage
+ info=run(d,'receipt')
+ assert info['stage']==stage and info['needs_review']==(stage=='blocked')
+assert 'error' in run(e,'report','working')
+assert 'error' in run(e,'accept',d,direct['ticket'])
+assert run(d,'archive',direct['ticket'])['archived']
+assert run(d,'check')['due']
+assert run(e,'chain')['current_to_root']==[e,d]
+print('PASS source traversal, progress and completed-only archival')
+g,j,k=[str(uuid4()) for i in range(3)]
+fg=ev(g,850); ev(j,900); ev(k,100)
+def append(path,**event):
+ with path.open('a') as out:
+  out.write(json.dumps(dict(type='event_msg',payload=event))+'\n')
+append(fg,type='item_completed',turn_id='abc',item=dict(type='UserMessage',id='first',content=[]))
+with fg.open('a') as out:
+ out.write(json.dumps(dict(type='response_item',payload=dict(output='Z'*4500000)))+'\n')
+append(fg,type='token_count',info=dict(last_token_usage=dict(total_tokens=850),model_context_window=1000))
+assert run(g,'draft',payload=note)['draft_saved']
+assert run(g,'check')['context']['message']=='first'
+append(fg,type='item_completed',turn_id='abc',item=dict(type='UserMessage',id='correction',content=[]))
+assert not run(g,'check')['draft_ready']
+assert run(g,'draft',payload=note)['draft_saved']
+append(fg,type='task_started',turn_id='new')
+append(fg,type='token_count',info=dict(last_token_usage=dict(total_tokens=900),model_context_window=1000))
+assert not run(g,'check')['draft_ready']
+assert 'error' in run(g,'prepare','--from-draft',payload=dict(done='new',pending='test'))
+print('PASS large output, same-turn correction and next-turn draft invalidation')
+packets={s:run(s,'prepare',payload=note) for s in (g,j)}
+for s,pkt in packets.items():
+ assert run(s,'receipt')['stage']=='prepared'
+ assert run(s,'recover',pkt['ticket'])['prompt']==pkt['prompt']
+ assert hook(s,hook_event_name='UserPromptSubmit')
+with ThreadPoolExecutor(2) as tp:
+ results=list(tp.map(lambda s:run(s,'link',packets[s]['ticket'],k),packets))
+assert sum(bool(r.get('linked')) for r in results)==1
+winner,loser=(g,j) if results[0].get('linked') else (j,g)
+assert run(loser,'cancel',packets[loser]['ticket'])['cancelled']
+t=packets[winner]['ticket']
+assert run(winner,'receipt')['stage']=='linked'
+assert run(winner,'recover',t)['receipt']['child']==k
+assert run(k,'accept',winner,t)['note']==note
+assert run(winner,'receipt')['stage']=='accepted'
+print('PASS interrupted send, read-only recovery, competing senders and safe cancellation')
+tmp.cleanup()
