@@ -2,6 +2,8 @@
 
 **English** · [简体中文](./README.zh-CN.md)
 
+[![MIT License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 Continue a long task in a fresh Codex Desktop chat on Windows. The skill saves a short progress note, asks Codex to open a new chat, and guides the new chat through checking the original request and the files on disk before continuing.
 
 | Default trigger | What happens |
@@ -86,3 +88,9 @@ Tests cover both thresholds, draft invalidation, concurrent handoffs, recipient 
 ## Disable or remove
 
 Run `python -I -B $h pause` to pause automation. To uninstall, remove only the three skill hooks from `hooks.json`, the marked `session-handoff` block from `AGENTS.md`, and the `skills/session-handoff` directory. Compare against the backup to preserve later changes. Handoff records are stored separately.
+
+## License
+
+This project is licensed under the [MIT License](./LICENSE).
+
+Copyright (c) 2026 Zlightning8

@@ -2,6 +2,8 @@
 
 [English](./README.md) · **简体中文**
 
+[![MIT 许可证](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 在 Windows 版 Codex Desktop 中，让新对话接着做长任务。技能会先保存一份简短的交接单，再提示 Codex 新建对话。新对话回查原始需求，核对工作目录和文件状态后，继续完成剩余工作。
 
 | 默认触发点 | 接力流程 |
@@ -86,3 +88,9 @@ python -I -B .\independent\harness.py
 ## 停用或移除
 
 运行 `python -I -B $h pause` 暂停自动接力。卸载时，只移除 `hooks.json` 中属于此技能的三个钩子、`AGENTS.md` 中带有 `session-handoff` 标记的安装段，以及 `skills/session-handoff` 目录。可以对照备份操作，保留后来添加的其他配置。交接记录独立存放，可按需保留。
+
+## 许可证
+
+本项目采用 [MIT 许可证](./LICENSE)。
+
+Copyright (c) 2026 Zlightning8
