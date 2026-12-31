@@ -17,6 +17,31 @@ EVENTS = ("PostToolUse", "UserPromptSubmit", "PostCompact")
 FIELDS = ("goal", "constraints", "done", "pending", "verify")
 
 
+def language_tag(value):
+    """Normalize a short language/script/region tag before inserting it into a prompt."""
+    require(isinstance(value, str) and re.fullmatch(
+        r"[a-zA-Z]{2,3}(?:-[a-zA-Z]{4})?(?:-(?:[a-zA-Z]{2}|[0-9]{3}))?", value),
+        "Use a short language tag such as en, zh-Hans, ja or pt-BR")
+    primary, *rest = value.split("-")
+    return "-".join([primary.lower(), *(s.title() if len(s) == 4 else s.upper() for s in rest)])
+
+
+def split_note(data, fallback):
+    # The sending model resolves the user's language from conversation context.
+    # Legacy five-field input falls back to the draft or the previous handoff.
+    require(isinstance(data, dict), "Expected a JSON object")
+    note = data.copy()
+    return language_tag(note.pop("language", fallback)), note
+
+
+def language_instruction(tag):
+    if tag == "und":
+        return ("Infer the user's conversation language from the source chat and note. "
+                "The language of this generated prompt is not a user preference.")
+    return (f"Conversation language: {language_tag(tag)}. Use it from your first visible update. "
+            "Honor any newer user preference. Keep requested deliverable languages separate.")
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -169,6 +194,7 @@ def current_draft(sid, cwd, context):
                 data.get("source") == sid and data.get("cwd") == cwd and
                 0 <= time.time()-data.get("at", 0) < 21600):
             validate_note(data["note"])
+            language_tag(data.get("language", "und"))
             return data
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
@@ -200,7 +226,8 @@ def inspect(sid, hint=None, turn=None):
     current_turn = turn or (context or {}).get("turn")
     after = (0 <= now-event.get("at", 0) < 600 and
              (not current_turn or not event.get("turn") or current_turn == event["turn"]))
-    ready = bool(current_draft(sid, m["cwd"], context))
+    active_draft = current_draft(sid, m["cwd"], context)
+    ready = bool(active_draft)
     progress = receipt(sid, sent) if sent else None
     reason = ("paused" if not cfg["enabled"] else progress["stage"] if sent else
               "cooldown" if now-prior.get("at", 0) < 120 or now-failed.get("at", 0) < 900 else
@@ -211,6 +238,8 @@ def inspect(sid, hint=None, turn=None):
                 percent=round(100*used/limit, 2) if limit else None,
                 reason=reason, due=reason in ("threshold", "auto_compacted"),
                 draft_due=reason == "draft", draft_ready=ready,
+                inherited_language=language_tag(prior.get("language", "und")),
+                draft_language=active_draft.get("language", "und") if ready else None,
                 successor=read(STATE/"links"/(sent["ticket"]+".json")) if sent else None,
                 parent=prior.get("source"), context=context, transfer=progress,
                 remaining=max(0, limit-used) if limit else None,
@@ -231,9 +260,9 @@ def hook(data):
         info = receipt(sid)
         if info["stage"] in ("cancelled", "completed"):
             return {}
-        notice = ("[session-handoff] 当前旧会话已有交接单，阶段 "+info["stage"]+
-                  "。请按 "+str(SKILL)+" 的中断恢复流程先检查 receipt。"
-                  "不要重复开窗或并行修改项目。用户的新任务与原任务无关时可正常处理。")
+        notice = (f"[session-handoff] Existing transfer: {info['stage']}. Read {SKILL} and check "
+                  "receipt before resuming this task. Do not create a duplicate chat or edit in parallel. "
+                  "Handle unrelated requests normally. Reply in the user's conversation language.")
         return {"hookSpecificOutput": {"hookEventName": ev, "additionalContext": notice}}
     hint = data.get("transcript_path")
     if ev == "PostCompact":
@@ -254,13 +283,13 @@ def hook(data):
     if prev.get("stage") == stage and prev.get("turn") == turn and now-prev.get("at", 0) < 90:
         return {}
     save(flag, {"turn": turn, "stage": stage, "at": now})
-    action = ("只用 draft 保存本地交接草稿，继续当前任务，禁止 prepare 或开新对话。"
+    action = ("Save a local draft only and continue here. Do not prepare or open a chat."
               if stage == "draft" else
-              "按用户授权核对并更新草稿，在安全交接点自动新建对话继续任务。没有草稿时直接写完整交接单。")
-    msg = ("[session-handoff] "+state["reason"]+" "+str(state["percent"])+"%。"
-           "仅限桌面主对话 "+sid+"。若仍有实质工作且用户未叫停，请读取 "+str(SKILL)+
-           " 并执行 $session-handoff，先用 check 核对阶段。"+action+
-           "已完成、简短答复、等待用户、子代理或用户要求留在本对话时跳过。")
+              "At a safe point, update the draft or write a full note and transfer authorized work.")
+    msg = (f"[session-handoff] {state['reason']} in local primary chat {sid}. "
+           f"Read {SKILL} and use $session-handoff. Run check first. {action} "
+           "Set language from the user's conversation and keep the note and replies in that language. "
+           "Skip finished tasks, questions, waiting, subagents and requests to stop or stay here.")
     return {"hookSpecificOutput": {"hookEventName": ev, "additionalContext": msg}}
 
 
@@ -269,15 +298,17 @@ def validate_note(note):
         isinstance(v, str) and v.strip() for v in note.values()), "Need goal, constraints, done, pending, verify")
     encoded = json.dumps(note, ensure_ascii=False)
     require(len(encoded) <= 6000, "Shorten the handoff to 6000 characters")
-    require(not re.search(r'(?i)(?:sk-[\w-]{16,}|-----BEGIN [\w ]*PRIVATE KEY|bearer\s+\S{8,}|(?:password|api[_-]?key|secret|access_token|token|密码)\s*[:=]\s*\S+)', encoded),
+    require(not re.search(r'(?i)(?:sk-[\w-]{16,}|-----BEGIN [\w ]*PRIVATE KEY|bearer\s+\S{8,}|(?:password|api[_-]?key|secret|access_token|token|\u5bc6\u7801)\s*[:=]\s*\S+)', encoded),
             "Remove credential-like values")
 
 
 def draft(sid, note):
     st = inspect(sid)
     require(st["reason"] in ("draft", "draft_ready"), "Not in drafting stage. Recheck status.")
+    language, note = split_note(note, st["draft_language"] or st["inherited_language"])
     validate_note(note)
-    save(draft_path(sid), dict(source=sid, cwd=st["cwd"], context=st["context"], at=time.time(), note=note))
+    save(draft_path(sid), dict(source=sid, cwd=st["cwd"], context=st["context"],
+                               at=time.time(), language=language, note=note))
     return {"draft_saved": True, "sent": False}
 
 
@@ -285,29 +316,37 @@ def prepare(sid, note, manual=False, test=False, from_draft=False):
     st = inspect(sid)
     require(st["due"] or manual, "Not due. Manual mode requires a direct user request.")
     require(not outgoing(sid).exists(), "Already prepared. Check status and reconcile first.")
+    language, note = split_note(note, (st["draft_language"] if from_draft else None)
+                                or st["inherited_language"])
     if from_draft:
         base = current_draft(sid, st["cwd"], st["context"])
         require(base and isinstance(note, dict) and {"done", "pending"} <= note.keys(),
                 "Review a current draft and supply done and pending, or prepare a full note.")
+        require(language == base.get("language", "und"),
+                "Language changed. Use prepare with a full note in the new language.")
         note = {**base["note"], **note}
     validate_note(note)
     ticket = str(uuid.uuid4())
     marker = "SESSION-HANDOFF/"+sid+"/"+ticket
-    prompt = (marker+"\n用户已要求新开会话接力。请使用 $session-handoff，先阅读本机 "+str(SKILL)+
-              "，执行接收流程并按需读取源会话。核对用户最新要求、实际工作目录与任务状态，继续未完成的工作。"
-              "若接收失败请勿操作项目。")
+    prompt = (marker+"\n"+language_instruction(language)+
+              f"\nUse $session-handoff. Read {SKILL} and follow the receiving procedure. "
+              "Accept the ticket, read the source chat, and verify the latest user instructions, "
+              "workspace and task status. If acceptance fails, stop before touching the project.")
     if test:
-        prompt += ("\n这是用户明确同意的单次只读接力测试。只执行接收、用 read_thread 读取来源对话、"
-                   "按 note 完成只读检查并在此回复。不要接管安装工作，不改项目或配置，不再开对话。")
+        prompt += ("\nOne-time read-only test. Only accept, read the source via read_thread, "
+                   "perform the requested read-only check and reply here. Do not change the project "
+                   "or configuration, take over installation or open another chat.")
+    else:
+        prompt += " Continue the unfinished work within the original scope."
     packet = dict(source=sid, ticket=ticket, at=time.time(), cwd=st["cwd"],
-                  parent=st["parent"], note=note, prompt=prompt, test=test)
+                  parent=st["parent"], language=language, note=note, prompt=prompt, test=test)
     save(outgoing(sid), packet, once=True)
     if not test:
         try:
             draft_path(sid).unlink(missing_ok=True)
         except OSError:
             pass
-    return dict(prompt=prompt, source=sid, ticket=ticket, cwd=st["cwd"])
+    return dict(prompt=prompt, source=sid, ticket=ticket, cwd=st["cwd"], language=language)
 
 
 def link_file(ticket):
@@ -336,6 +375,7 @@ def receipt(sid, packet=None):
             stage, changed = status["stage"], status["at"]
     age = max(0, int(time.time()-changed))
     return dict(ticket=t, child=child, sent=bool(child), stage=stage, accepted=accepted,
+                language=language_tag(packet.get("language", "und")),
                 age_seconds=age, needs_review=stage=="blocked" or
                 (stage in ("prepared", "linked", "accepted") and age >= 120))
 
@@ -409,8 +449,10 @@ def accept(sid, source, ticket):
         time.sleep(.4)
     require(read(link_file(ticket), {}).get("child") == sid, "Sender has not linked this child. Do not work yet.")
     require(receipt(source)["stage"] != "completed", "Completed handoff, do not repeat the task")
-    stamp(incoming(sid), {"source": source, "ticket": ticket, "at": time.time()}, "ticket")
-    return {k:packet[k] for k in ("source","parent","cwd","note")}
+    language = language_tag(packet.get("language", "und"))
+    stamp(incoming(sid), {"source": source, "ticket": ticket, "at": time.time(),
+                          "language": language}, "ticket")
+    return {**{k:packet[k] for k in ("source","parent","cwd","note")}, "language": language}
 
 
 def cancel(sid, ticket):

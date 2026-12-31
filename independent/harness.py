@@ -27,7 +27,7 @@ assert not hook(x) and not hook(a,agent_id=x) and not hook(a,permission_mode='pl
 assert hook(a)['hookSpecificOutput']['hookEventName']=='PostToolUse'
 assert not hook(a)
 print('PASS threshold, subagent, plan, per-chat suppression')
-note=dict(goal='测试',constraints='不修改',done='源会话',pending='继续',verify='测试')
+note=dict(goal='Test',constraints='Read only',done='Source chat',pending='Continue',verify='Test')
 assert run(b,'settings')==dict(enabled=True,draft_threshold=85,threshold=90)
 assert 'error' in run(b,'draft',payload=note)
 ev(b,850)
@@ -81,8 +81,9 @@ assert run(b,'pause')['enabled']==False
 assert not hook(b,turn_id='another')
 assert run(b,'resume')['enabled']==True
 print('PASS pause/resume')
-r=run(b,'prepare','--from-draft',payload=dict(done='新进展',pending='最后验证'))
-assert json.loads((home/'session-handoff'/'out'/(b+'.json')).read_text('utf8'))['note']==note|dict(done='新进展',pending='最后验证')
+changes=dict(done='New progress',pending='Final checks')
+r=run(b,'prepare','--from-draft',payload=changes)
+assert json.loads((home/'session-handoff'/'out'/(b+'.json')).read_text('utf8'))['note']==note|changes
 assert not run(b,'check')['draft_ready']
 assert run(b,'cancel',r['ticket'])['cancelled']
 assert not run(b,'check')['due']
@@ -115,9 +116,10 @@ ev(d,900)
 assert helper.inspect(d)['due']
 e=str(uuid4())
 ev(e,900)
-direct=helper.prepare(d,{'done':'已验证','pending':'待复查'},from_draft=True)
+changes=dict(done='Verified',pending='Review')
+direct=helper.prepare(d,changes,from_draft=True)
 helper.link(d,direct['ticket'],e)
-assert helper.accept(e,d,direct['ticket'])['note']==note|dict(done='已验证',pending='待复查')
+assert helper.accept(e,d,direct['ticket'])['note']==note|changes
 print('PASS draft expiry, checked update and full acceptance at 90 percent')
 f=str(uuid4())
 ev(f,200)

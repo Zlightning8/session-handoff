@@ -14,9 +14,15 @@ Continue a long task in a fresh Codex Desktop chat on Windows. The skill saves a
 
 The hooks estimate usage from the latest model request in the local session log. They prompt Codex to act. **Codex needs access to desktop tools that create and read chats** to complete the transfer. If usage jumps past both thresholds, Codex can write a full note without a draft.
 
+## Conversation language
+
+Codex uses your latest explicit reply preference or infers the language from your recent conversation. For example, if you ask in Japanese for an English README, the receiving chat continues in Japanese and writes the README in English. Short replies, pasted logs and code should not change your preference.
+
+The sending model writes the note in your language. The helper validates a short tag such as `zh-Hans`, `en`, `ja` or `pt-BR` and carries it through the draft, opening prompt, receipt and later transfers. A new preference takes priority. Changing the tag requires a fresh note to avoid mixing languages. For older records with no tag, the receiving model checks the source conversation. The helper does not send text to a translation service.
+
 ## Install
 
-You need **Windows, PowerShell 7, Python 3.10+**, and a version of **Codex Desktop** with local hooks and chat tools. The Python scripts use only the standard library. The skill instructions and hook prompts are in Simplified Chinese.
+You need **Windows, PowerShell 7, Python 3.10+**, and a version of **Codex Desktop** with local hooks and chat tools. The Python scripts use only the standard library. The skill instructions, menu metadata and hook prompts are in English.
 
 1. Download or clone the repository. Review the [installer](./install.py), [skill instructions](./session-handoff/SKILL.md), and [hook script](./session-handoff/scripts/handoff.py).
 2. From the repository root, run the installer in PowerShell.
@@ -49,7 +55,7 @@ Append any command below to `python -I -B $h`.
 | --- | --- |
 | `thresholds 85 90` | Set the draft and handoff percentages. The second value must be 50–95 and higher than the first. |
 | `pause` / `resume` | Disable or re-enable automatic drafts and handoffs. |
-| `show-draft` | Inspect the current draft. Drafts expire after six hours or when the script detects a new turn or user message. |
+| `show-draft` | Inspect the note and its language tag. Drafts expire after six hours or when the script detects a new turn or user message. |
 | `receipt` | Check the recipient, current stage, time in that stage, and whether the handoff needs review. |
 | `chain` | Trace up to 64 chat IDs from the current chat toward the original. A broken chain, cycle, or depth limit returns `complete=false`. |
 | `recover <ticket>` | Retrieve the original prompt for an unaccepted handoff without creating another chat. |
@@ -81,9 +87,10 @@ From the repository root, run the isolated test suite. It creates simulated sess
 
 ```powershell
 python -I -B .\independent\harness.py
+python -I -B .\independent\languages.py
 ```
 
-Tests cover both thresholds, draft invalidation, concurrent handoffs, recipient checks, recovery, compaction, and multi-chat history. A manual read-only transfer also succeeded in Codex Desktop. A live task crossing both thresholds naturally still needs end-to-end verification. Changes to the local session format or desktop tools may affect detection.
+Tests cover both thresholds, draft invalidation, concurrent handoffs, recipient checks, recovery, compaction, and multi-chat history. The language suite checks seven language tags across transfers, preference changes, and legacy records. A previous version passed a manual read-only transfer in Codex Desktop. Language inheritance and a live task crossing both thresholds naturally still need end-to-end desktop verification. Changes to the local session format or desktop tools may affect detection.
 
 ## Disable or remove
 
